@@ -3,8 +3,8 @@ import pandas as pd
 import pytest
 from scipy.spatial.transform import Rotation
 
-from bodyshift import (default_skeleton, functional_null, jcvpca, link_rotvecs, link_signed,
-                       link_table, nv_profile, select_m, split_half_floor, subspace_coverage)
+from bodyshift import (compare, default_skeleton, functional_null, jcvpca, link_rotvecs,
+                       link_signed, link_table, natural_variability, select_m)
 from bodyshift.kinematics import relative_quaternions, sign_continuity
 from bodyshift.qc import find_gaps, gap_report
 from bodyshift.synthetic import make_person, reweight, simulate
@@ -58,14 +58,19 @@ def test_select_m_uses_cumulative_variance_of_reference():
     assert select_m(a, 0.80) <= select_m(a, 0.95)
 
 
-def test_unchanged_person_stays_within_floor_and_changed_person_does_not():
+def test_unchanged_person_mostly_within_natural_variability():
     base = make_person("p", 12)
-    r1, r2 = rotvecs(base, 1), rotvecs(base, 2)
-    same = nv_profile(r1, r2, rotvecs(base, 3))
-    moved = nv_profile(r1, r2, rotvecs(reweight(base, {"left_arm": 1.8, "left_leg": 1.8,
-                                                         "right_arm": 0.5, "right_leg": 0.5}), 3))
-    assert (same["tier"] == "S0").mean() >= 0.8
-    assert (moved["tier"] == "S2").sum() > (same["tier"] == "S2").sum()
+    res = compare(rotvecs(base, 1, 180), rotvecs(base, 3))
+    assert res["beyond_2sd"].sum() <= 2
+
+
+def test_changed_person_has_more_links_beyond_variability_than_unchanged():
+    base = make_person("p", 10)
+    t1 = rotvecs(base, 1, 180)
+    same = compare(t1, rotvecs(base, 3))
+    moved = compare(t1, rotvecs(reweight(base, {"left_leg": 2.5, "right_leg": 2.5,
+                                                "left_arm": 0.5, "right_arm": 0.5}), 3))
+    assert moved["beyond_2sd"].sum() > same["beyond_2sd"].sum()
 
 
 def test_functional_plus_null_equals_total():
@@ -76,13 +81,11 @@ def test_functional_plus_null_equals_total():
     assert np.allclose(split.sum(axis=1), link_signed(t))
 
 
-def test_split_half_floor_and_coverage_shapes():
+def test_natural_variability_shape():
     a = rotvecs(make_person("p", 1), 1, 30)
-    floor = split_half_floor(a, n_splits=5)
-    assert list(floor.columns) == ["mean", "se"] and len(floor) == len(SK.link_names)
-    cov = subspace_coverage(a, a)
-    assert cov["coverage_abs"] == pytest.approx(cov["coverage_rel"] * 1.0, rel=0.3)
-    assert cov["band"] == "adequate"
+    nv = natural_variability(a, n_splits=5)
+    assert list(nv.columns) == ["mean", "se", "sd"] and len(nv) == len(SK.link_names)
+    assert (nv["sd"] >= 0).all()
 
 
 def test_gap_detection():

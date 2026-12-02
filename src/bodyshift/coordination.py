@@ -1,4 +1,4 @@
-"""JcvPCA: joint contribution variation based on PCA, with a natural-variability floor.
+"""JcvPCA: joint contribution variation based on PCA, read against natural variability.
 
 Method: Dubois, Roby-Brami, Parry & Jarrassé (2025). *JcvPCA and JsvCRP: a set of
 metrics to evaluate changes in joint coordination strategies.* PLOS ONE 20(8):
@@ -11,6 +11,9 @@ Order of operations (paper section 2.1):
   4. re-express B's components in joint space (Joint Reprojection Weight, JRW)
   5. JcvPCA = |JRW_B| - |JRW_A|: positive means the joint is used more in B
   6. optionally weight each PC by A's explained variance
+
+The paper suggests m = p + 1 PCs, where p is the number of degrees of freedom the
+task needs; when p is unknown, ``select_m`` picks m from a cumulative-variance threshold.
 
 Each body link has three rotation-vector axes (rx, ry, rz); a link's weight in a PC
 is the root-sum-square of its three axis loadings.
@@ -105,49 +108,17 @@ def region_rollup(signed: pd.Series, regions: dict[str, str]) -> pd.Series:
     return signed.groupby(signed.index.map(regions)).mean()
 
 
-# --- natural variability -----------------------------------------------------
+# --- natural variability (paper, section 2.4) ---------------------------------
 
-TIERS = {
-    "S0": "within natural variability",
-    "S1": "exceeds the floor, but direction depends on which baseline repetition is the reference",
-    "S2": "exceeds the floor, and direction is stable under both baseline references",
-}
+def natural_variability(A: pd.DataFrame, n_splits: int = 15, n_blocks: int = 10,
+                        variance_threshold: float = 0.80, seed: int = 0) -> pd.DataFrame:
+    """Natural variability of JcvPCA within the reference condition.
 
-
-def nv_profile(t1_r1: pd.DataFrame, t1_r2: pd.DataFrame, later: pd.DataFrame,
-               variance_threshold: float = 0.80, eps: float = 1e-6) -> pd.DataFrame:
-    """Compare a later session with the same-day repetition floor, link by link.
-
-    * floor        JcvPCA(T1_R1 -> T1_R2): what changes between two repetitions of the
-                   same task on the same day
-    * change       JcvPCA(T1_R1 -> later)
-    * change_rev   JcvPCA(T1_R2 -> later): the same comparison anchored on the other
-                   repetition, used to check that the direction does not depend on
-                   which repetition was chosen as the reference
-
-    Tier S0: |change| <= |floor|. S1: exceeds but direction unstable. S2: exceeds and stable.
-    """
-    nv = link_signed(link_table(jcvpca(t1_r1, t1_r2, variance_threshold)))
-    ch = link_signed(link_table(jcvpca(t1_r1, later, variance_threshold)))
-    rev = link_signed(link_table(jcvpca(t1_r2, later, variance_threshold)))
-    out = pd.DataFrame({"floor": nv, "change": ch, "change_rev": rev})
-    exceed = out["change"].abs() > out["floor"].abs()
-    stable = (np.sign(out["change"]) == np.sign(out["change_rev"])) & (out["change"] != 0)
-    out["tier"] = np.where(~exceed, "S0", np.where(stable, "S2", "S1"))
-    out["floor_unstable"] = out["floor"].abs() < eps
-    out["ratio"] = out["change"].abs() / (out["floor"].abs() + eps)
-    return out
-
-
-def split_half_floor(A: pd.DataFrame, n_splits: int = 15, n_blocks: int = 10,
-                     variance_threshold: float = 0.80, seed: int = 0) -> pd.DataFrame:
-    """Natural-variability threshold from repeated random splits of one condition.
-
-    The paper shuffles the repetitions of the reference condition, splits them in two,
-    computes JcvPCA between the halves and repeats this 15 times. With one continuous
-    recording, contiguous blocks play the role of repetitions. Returns per-link mean
-    and standard error of the signed change; a later change outside mean +/- SE can be
-    read as a change in coordination strategy.
+    Following the paper, the reference dataset is shuffled and split in two, JcvPCA is
+    computed between the halves, and this is repeated (15 times in the paper). The
+    paper splits repetitions of the task; with one continuous recording, contiguous
+    blocks play the role of repetitions. Returns, per link, the mean, standard error
+    and standard deviation of the signed change across splits.
     """
     rng = np.random.default_rng(seed)
     blocks = np.array_split(np.arange(len(A)), n_blocks)
@@ -158,24 +129,22 @@ def split_half_floor(A: pd.DataFrame, n_splits: int = 15, n_blocks: int = 10,
         h2 = np.concatenate([blocks[i] for i in sorted(order[n_blocks // 2:])])
         vals.append(link_signed(link_table(jcvpca(A.iloc[h1], A.iloc[h2], variance_threshold))))
     v = pd.concat(vals, axis=1)
-    return pd.DataFrame({"mean": v.mean(axis=1), "se": v.std(axis=1, ddof=1) / np.sqrt(n_splits)})
+    sd = v.std(axis=1, ddof=1)
+    return pd.DataFrame({"mean": v.mean(axis=1), "se": sd / np.sqrt(n_splits), "sd": sd})
 
 
-# --- diagnostic --------------------------------------------------------------
+def compare(A: pd.DataFrame, B: pd.DataFrame, variance_threshold: float = 0.80,
+            n_splits: int = 15, seed: int = 0) -> pd.DataFrame:
+    """Per-link JcvPCA change of B relative to A, read against A's natural variability.
 
-def subspace_coverage(A: pd.DataFrame, B: pd.DataFrame, variance_threshold: float = 0.80) -> dict:
-    """How much of B lives in A's retained PCA subspace.
-
-    JcvPCA describes re-weighting *inside* A's subspace. If B uses directions A did not
-    (low coverage), those changes are invisible to JcvPCA, so every result should be read
-    together with its coverage band (adequate >= 0.75, limited >= 0.50, else severe).
+    ``beyond_se``  the paper's rule: outside mean +/- standard error of the splits
+    ``beyond_2sd`` a more conservative reading of the same distribution: outside
+                   mean +/- 2 standard deviations
     """
-    a, b = _check(A), _check(B)
-    m = select_m(A, variance_threshold)
-    frame = PCA(n_components=m).fit(a - a.mean(axis=0)).components_
-    bc = b - b.mean(axis=0)
-    cov_abs = 1.0 - float(np.sum((bc - bc @ frame.T @ frame) ** 2)) / float(np.sum(bc ** 2))
-    b_top = float(np.cumsum(PCA(n_components=m).fit(bc).explained_variance_ratio_)[m - 1])
-    rel = cov_abs / b_top
-    band = "adequate" if rel >= 0.75 else "limited" if rel >= 0.50 else "severe"
-    return {"m": m, "coverage_abs": cov_abs, "coverage_rel": rel, "band": band}
+    nv = natural_variability(A, n_splits=n_splits, variance_threshold=variance_threshold, seed=seed)
+    change = link_signed(link_table(jcvpca(A, B, variance_threshold)))
+    out = pd.concat([change.rename("change"), nv], axis=1)
+    dev = (out["change"] - out["mean"]).abs()
+    out["beyond_se"] = dev > out["se"]
+    out["beyond_2sd"] = dev > 2 * out["sd"]
+    return out

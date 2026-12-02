@@ -1,4 +1,4 @@
-"""Figures: skeleton animation, link-change body map, divergence vs noise floor."""
+"""Figures: skeleton animation and per-link JcvPCA change against natural variability."""
 
 from __future__ import annotations
 
@@ -61,32 +61,31 @@ def animate_skeletons(positions: list[np.ndarray], skeleton: Skeleton, path: str
     return path
 
 
-def plot_nv_profiles(profiles: dict[str, tuple[pd.DataFrame, str]], link_order: list[str],
+def plot_comparisons(results: dict[str, pd.DataFrame], link_order: list[str],
                      path: str | Path) -> Path:
-    """Signed JcvPCA change per link against the same-day floor, one panel per person.
+    """Signed JcvPCA change per link against natural variability, one panel per person.
 
-    ``profiles`` maps a title to (nv_profile table, coverage band). Bars are coloured
-    when the change passes tier S2 (exceeds the floor, direction stable under both
-    baseline references); grey otherwise. The black ticks mark +/- |floor|.
+    Bars are coloured when the change lies outside mean +/- 2 SD of the split-half
+    distribution (orange: link used more, blue: used less); grey otherwise. The grey
+    band shows mean +/- 2 SD; the count of links outside mean +/- SE (the paper's rule)
+    is given in the title.
     """
     path = Path(path)
-    n = len(profiles)
-    fig, axes = plt.subplots(1, n, figsize=(3.3 * n, 0.24 * len(link_order) + 1.4), dpi=150,
+    n = len(results)
+    fig, axes = plt.subplots(1, n, figsize=(3.3 * n, 0.24 * len(link_order) + 1.5), dpi=150,
                              sharey=True)
     axes = np.atleast_1d(axes)
     y = np.arange(len(link_order))[::-1]
-    for ax, (title, (prof, band)) in zip(axes, profiles.items()):
-        p = prof.reindex(link_order)
-        colors = [(WARM if v > 0 else ACCENT) if t == "S2" else "#c9d2db"
-                  for v, t in zip(p["change"], p["tier"])]
-        ax.barh(y, p["change"], color=colors, height=0.7)
-        f = p["floor"].abs().to_numpy()
-        ax.scatter(f, y, marker="|", color=INK, s=40, lw=1)
-        ax.scatter(-f, y, marker="|", color=INK, s=40, lw=1)
-        ax.axvline(0, color=INK, lw=0.6)
-        n_s2 = int((p["tier"] == "S2").sum())
-        ax.set_title(f"{title}\n{n_s2} of {len(p)} links beyond floor · coverage {band}",
-                     fontsize=8.5, color=INK, loc="left")
+    for ax, (title, res) in zip(axes, results.items()):
+        r = res.reindex(link_order)
+        lo, hi = r["mean"] - 2 * r["sd"], r["mean"] + 2 * r["sd"]
+        ax.barh(y, hi - lo, left=lo, height=0.85, color="#e3e9ef", zorder=0)
+        colors = [(WARM if v > 0 else ACCENT) if out else "#aab6c2"
+                  for v, out in zip(r["change"], r["beyond_2sd"])]
+        ax.barh(y, r["change"], color=colors, height=0.5, zorder=2)
+        ax.axvline(0, color=INK, lw=0.6, zorder=3)
+        ax.set_title(f"{title}\n{int(r['beyond_2sd'].sum())} links beyond ±2 SD · "
+                     f"{int(r['beyond_se'].sum())} beyond ±SE", fontsize=8.5, color=INK, loc="left")
         ax.spines[["top", "right"]].set_visible(False)
         ax.tick_params(labelsize=7)
         ax.set_xlabel("signed JcvPCA change", fontsize=8)
