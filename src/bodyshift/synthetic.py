@@ -2,8 +2,8 @@
 
 No participant data ships with this package. Instead, each simulated person has
 a personal "coordination style": a few latent rhythms mixed into joint rotations
-with person-specific weights. A later session can change that style for some
-body regions, which mimics individual-specific reorganization of coordination.
+with person-specific weights. A later session can re-weight that style across
+body regions, which mimics an individual-specific change in coordination strategy.
 """
 
 from __future__ import annotations
@@ -42,20 +42,17 @@ def make_person(name: str, seed: int, skeleton: Skeleton | None = None, n_latent
     return Person(name, mixing, freqs, seed)
 
 
-def reorganize(person: Person, regions: tuple[str, ...], strength: float = 0.5,
-               seed: int | None = None, skeleton: Skeleton | None = None) -> Person:
-    """A changed version of ``person`` that recruits ``regions`` more.
+def reweight(person: Person, gains: dict[str, float], skeleton: Skeleton | None = None) -> Person:
+    """A changed version of ``person``: the same rhythms, re-weighted across body regions.
 
-    The same rhythms drive the body, but ``regions`` take a larger share of them
-    (amplified by ``1 + 4 * strength``) plus some new person-specific weights.
+    ``gains`` maps region -> factor, e.g. {"trunk": 2.0, "left_arm": 0.6}. This is the
+    kind of change JcvPCA is built to see: a different share of the same coordination
+    patterns, rather than new movement directions.
     """
     sk = skeleton or default_skeleton()
-    rng = np.random.default_rng(person.seed + 1000 if seed is None else seed)
     mixing = person.mixing.copy()
     for i, bone in enumerate(sk.bones):
-        if sk.regions[bone] in regions:
-            mixing[i] = mixing[i] * (1.0 + 4.0 * strength) + \
-                rng.normal(0.0, 0.2 * strength, size=mixing[i].shape)
+        mixing[i] *= gains.get(sk.regions[bone], 1.0)
     return Person(person.name, mixing, person.freqs, person.seed)
 
 

@@ -6,7 +6,6 @@ Pipeline (the same steps used on OptiTrack/Motive data in the thesis):
 2. sign-continuity correction along time (q and -q are the same rotation)
 3. SO(3) log map to rotation vectors (rx, ry, rz)
 4. zero-phase Butterworth low-pass in the tangent space
-5. optional: angular speed per link, |d(rotvec)/dt|
 
 Quaternions use SciPy order [x, y, z, w]. No z-scoring or normalisation is applied.
 """
@@ -100,18 +99,6 @@ def link_rotvecs(
         for k, axis in enumerate(("rx", "ry", "rz")):
             cols[f"{child}_{axis}"] = rv[:, k]
     return pd.DataFrame(cols)
-
-
-def angular_speed(rotvec_df: pd.DataFrame, fs: float) -> pd.DataFrame:
-    """Per-link angular speed |d(rotvec)/dt| in rad/s (one column per link)."""
-    links = sorted({c[:-3] for c in rotvec_df.columns if c.endswith(("_rx", "_ry", "_rz"))},
-                   key=lambda name: list(rotvec_df.columns).index(f"{name}_rx"))
-    out = {}
-    for link in links:
-        rv = rotvec_df[[f"{link}_rx", f"{link}_ry", f"{link}_rz"]].to_numpy()
-        d = np.gradient(rv, axis=0) * fs
-        out[link] = np.linalg.norm(d, axis=1)
-    return pd.DataFrame(out)
 
 
 def forward_kinematics(global_q: dict[str, np.ndarray], skeleton: Skeleton,

@@ -11,6 +11,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from matplotlib.animation import FuncAnimation, PillowWriter  # noqa: E402
+from matplotlib.ticker import MaxNLocator  # noqa: E402
 
 from .skeleton import Skeleton  # noqa: E402
 
@@ -60,44 +61,37 @@ def animate_skeletons(positions: list[np.ndarray], skeleton: Skeleton, path: str
     return path
 
 
-def plot_link_changes(link_table: pd.DataFrame, path: str | Path, title: str = "") -> Path:
-    """Horizontal bars: which links gained (+) or lost (-) weight in the shared patterns."""
-    path = Path(path)
-    df = link_table.sort_values("change")
-    fig, ax = plt.subplots(figsize=(5.2, 0.28 * len(df) + 1.2), dpi=150)
-    colors = [WARM if v > 0 else ACCENT for v in df["change"]]
-    ax.barh(df["link"], df["change"], color=colors)
-    ax.axvline(0, color=INK, lw=0.8)
-    ax.set_xlabel("change in share of movement variance (later minus baseline)")
-    ax.set_title(title, loc="left", fontsize=10, color=INK)
-    ax.spines[["top", "right"]].set_visible(False)
-    ax.tick_params(labelsize=8)
-    fig.tight_layout()
-    fig.savefig(path)
-    plt.close(fig)
-    return path
+def plot_nv_profiles(profiles: dict[str, tuple[pd.DataFrame, str]], link_order: list[str],
+                     path: str | Path) -> Path:
+    """Signed JcvPCA change per link against the same-day floor, one panel per person.
 
-
-def plot_divergence(rows: pd.DataFrame, path: str | Path) -> Path:
-    """Per-person divergence from baseline at each visit against their own noise floor.
-
-    ``rows`` columns: person, visit, divergence, noise_floor.
+    ``profiles`` maps a title to (nv_profile table, coverage band). Bars are coloured
+    when the change passes tier S2 (exceeds the floor, direction stable under both
+    baseline references); grey otherwise. The black ticks mark +/- |floor|.
     """
     path = Path(path)
-    people = list(dict.fromkeys(rows["person"]))
-    visits = list(dict.fromkeys(rows["visit"]))
-    fig, axes = plt.subplots(1, len(people), figsize=(2.6 * len(people), 3.0), dpi=150, sharey=True)
+    n = len(profiles)
+    fig, axes = plt.subplots(1, n, figsize=(3.3 * n, 0.24 * len(link_order) + 1.4), dpi=150,
+                             sharey=True)
     axes = np.atleast_1d(axes)
-    for ax, person in zip(axes, people):
-        d = rows[rows["person"] == person].set_index("visit").loc[visits]
-        floor = float(d["noise_floor"].iloc[0])
-        ax.axhspan(0, floor, color="#dfe7ee", label="same-day noise floor")
-        ax.plot(range(len(visits)), d["divergence"], "-o", color=WARM, lw=2)
-        ax.set_xticks(range(len(visits)), visits)
-        ax.set_title(person, fontsize=10, color=INK)
+    y = np.arange(len(link_order))[::-1]
+    for ax, (title, (prof, band)) in zip(axes, profiles.items()):
+        p = prof.reindex(link_order)
+        colors = [(WARM if v > 0 else ACCENT) if t == "S2" else "#c9d2db"
+                  for v, t in zip(p["change"], p["tier"])]
+        ax.barh(y, p["change"], color=colors, height=0.7)
+        f = p["floor"].abs().to_numpy()
+        ax.scatter(f, y, marker="|", color=INK, s=40, lw=1)
+        ax.scatter(-f, y, marker="|", color=INK, s=40, lw=1)
+        ax.axvline(0, color=INK, lw=0.6)
+        n_s2 = int((p["tier"] == "S2").sum())
+        ax.set_title(f"{title}\n{n_s2} of {len(p)} links beyond floor · coverage {band}",
+                     fontsize=8.5, color=INK, loc="left")
         ax.spines[["top", "right"]].set_visible(False)
-    axes[0].set_ylabel("divergence from own baseline\n(1 - VAF)")
-    axes[0].legend(frameon=False, fontsize=7, loc="upper left")
+        ax.tick_params(labelsize=7)
+        ax.set_xlabel("signed JcvPCA change", fontsize=8)
+        ax.xaxis.set_major_locator(MaxNLocator(4))
+    axes[0].set_yticks(y, link_order)
     fig.tight_layout()
     fig.savefig(path)
     plt.close(fig)

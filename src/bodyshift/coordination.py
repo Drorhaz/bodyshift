@@ -1,19 +1,22 @@
-"""Coordination metrics that compare a later session with a person's own baseline.
+"""JcvPCA: joint contribution variation based on PCA, with a natural-variability floor.
 
-* ``vaf``                  variance of B captured by A's frozen PCA basis
-* ``participation_ratio``  effective number of dimensions used
-* ``jcvpca``               which body links gained or lost weight in the shared
-                           movement patterns (joint-contribution-variation PCA)
-* ``divergence_vs_floor``  is a cross-session change larger than the person's own
-                           same-day repeat variability?
+Method: Dubois, Roby-Brami, Parry & Jarrassé (2025). *JcvPCA and JsvCRP: a set of
+metrics to evaluate changes in joint coordination strategies.* PLOS ONE 20(8):
+e0325792. https://doi.org/10.1371/journal.pone.0325792
 
-Every function takes plain (n_frames, n_features) data, so it works on rotation
-vectors, angular speeds or any other per-frame feature matrix.
+Order of operations (paper section 2.1):
+  1. centre the reference dataset A (no scaling) and run PCA on it
+  2. centre B independently and project it into A's PCA frame
+  3. run PCA on the projected B
+  4. re-express B's components in joint space (Joint Reprojection Weight, JRW)
+  5. JcvPCA = |JRW_B| - |JRW_A|: positive means the joint is used more in B
+  6. optionally weight each PC by A's explained variance
+
+Each body link has three rotation-vector axes (rx, ry, rz); a link's weight in a PC
+is the root-sum-square of its three axis loadings.
 """
 
 from __future__ import annotations
-
-from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
@@ -22,140 +25,157 @@ from sklearn.decomposition import PCA
 AXES = ("rx", "ry", "rz")
 
 
-def _as_array(x) -> np.ndarray:
-    arr = x.to_numpy(dtype=float) if isinstance(x, pd.DataFrame) else np.asarray(x, dtype=float)
-    if arr.ndim != 2:
-        raise ValueError("expected a 2-D (frames x features) array")
-    if not np.all(np.isfinite(arr)):
+def _check(df: pd.DataFrame) -> np.ndarray:
+    x = df.to_numpy(dtype=float)
+    if not np.all(np.isfinite(x)):
         raise ValueError("data contains NaN/inf; drop or mask gap frames first")
-    return arr
+    return x
 
 
-def n_components_for(A, threshold: float = 0.90) -> int:
-    """Smallest number of PCs of A whose cumulative explained variance reaches ``threshold``."""
-    a = _as_array(A)
+def select_m(A: pd.DataFrame, variance_threshold: float = 0.80) -> int:
+    """Smallest number of PCs of A (centred, unscaled) reaching the cumulative variance threshold."""
+    a = _check(A)
     pca = PCA(n_components=min(a.shape)).fit(a - a.mean(axis=0))
-    m = int(np.searchsorted(np.cumsum(pca.explained_variance_ratio_), threshold) + 1)
+    m = int(np.searchsorted(np.cumsum(pca.explained_variance_ratio_), variance_threshold) + 1)
     return min(m, min(a.shape))
 
 
-def vaf(A, B, threshold: float = 0.90, n_components: int | None = None) -> float:
-    """Fraction of B's variance explained by A's top PCs (A's basis is frozen).
-
-    1.0 means B moves entirely within the coordination space A used.
-    Lower values mean B explores directions A did not use.
-    """
-    a, b = _as_array(A), _as_array(B)
-    m = n_components or n_components_for(a, threshold)
-    basis = PCA(n_components=m).fit(a - a.mean(axis=0)).components_      # (m, p)
-    bc = b - b.mean(axis=0)
-    total = float(np.sum(bc ** 2))
-    if total == 0.0:
-        raise ValueError("B has zero variance")
-    return float(np.sum((bc @ basis.T) ** 2) / total)
-
-
-def participation_ratio(X) -> float:
-    """(sum of eigenvalues)^2 / sum of squared eigenvalues of the covariance.
-
-    Ranges from 1 (one dominant pattern) to n_features (all directions equal).
-    """
-    x = _as_array(X)
-    eig = np.clip(np.linalg.eigvalsh(np.cov(x, rowvar=False)), 0.0, None)
-    return float(eig.sum() ** 2 / np.sum(eig ** 2))
-
-
-# --- jcvPCA -----------------------------------------------------------------
-# Order of operations follows the published method: centre A; PCA on A; centre B
-# independently; project B into A's space; PCA on the projected B; re-express
-# B's components in feature space; compare absolute loadings.
-
-def jcvpca(A: pd.DataFrame, B: pd.DataFrame, threshold: float = 0.90,
-           n_components: int | None = None) -> dict:
-    """Axis-level joint-contribution change of B relative to reference A."""
-    features = list(A.columns)
-    if list(B.columns) != features:
+def jcvpca(A: pd.DataFrame, B: pd.DataFrame, variance_threshold: float = 0.80,
+           m: int | None = None) -> dict:
+    """Axis-level JcvPCA of B relative to the reference A."""
+    if list(A.columns) != list(B.columns):
         raise ValueError("A and B must have identical columns in the same order")
-    a, b = _as_array(A), _as_array(B)
-    m = n_components or n_components_for(a, threshold)
+    a, b = _check(A), _check(B)
+    m = m or select_m(A, variance_threshold)
 
     pca_a = PCA(n_components=m).fit(a - a.mean(axis=0))
-    frame_a = pca_a.components_                                    # (m, p)
-    b_proj = (b - b.mean(axis=0)) @ frame_a.T                      # (n, m)
+    frame_a = pca_a.components_                              # (m, features)
+    b_proj = (b - b.mean(axis=0)) @ frame_a.T                # B in A's frame
     pca_b = PCA(n_components=m).fit(b_proj)
-    b_reproj = pca_b.components_ @ frame_a                          # (m, p)
+    jrw_b = pca_b.components_ @ frame_a                      # B's PCs in joint space
 
-    abs_a, abs_b = np.abs(frame_a), np.abs(b_reproj)
     return {
-        "features": features,
-        "n_components": m,
-        "explained_variance_A": pca_a.explained_variance_ratio_,
-        "abs_loadings_A": abs_a,
-        "abs_loadings_B": abs_b,
-        "delta_axis": abs_b - abs_a,
+        "features": list(A.columns),
+        "m": m,
+        "variance_threshold": variance_threshold,
+        "evr_A": pca_a.explained_variance_ratio_,
+        "jrw_A": np.abs(frame_a),
+        "jrw_B": np.abs(jrw_b),
+        "jcvpca_axis": np.abs(jrw_b) - np.abs(frame_a),
     }
 
 
-def jcvpca_links(result: dict, weighted: bool = True) -> pd.DataFrame:
-    """Collapse axis-level jcvPCA to one value per link.
-
-    Per PC, a link's weight is the root-sum-square of its rx/ry/rz loadings; the
-    link change is weight_B - weight_A. With ``weighted=True`` the per-PC changes
-    are averaged using A's explained-variance ratios.
-    """
+def link_table(result: dict) -> pd.DataFrame:
+    """Per-PC, per-link JRW (root-sum-square over rx/ry/rz) and the JcvPCA change."""
     feats = result["features"]
-    links = list(dict.fromkeys(f[:-3] for f in feats))
     idx = {f: i for i, f in enumerate(feats)}
-    evr = result["explained_variance_A"]
-    w = evr / evr.sum() if weighted else np.full(len(evr), 1.0 / len(evr))
+    links = list(dict.fromkeys(f[:-3] for f in feats))
     rows = []
-    for link in links:
-        cols = [idx[f"{link}_{ax}"] for ax in AXES]
-        rss_a = np.sqrt(np.sum(result["abs_loadings_A"][:, cols] ** 2, axis=1))
-        rss_b = np.sqrt(np.sum(result["abs_loadings_B"][:, cols] ** 2, axis=1))
-        rows.append({"link": link, "weight_A": float(w @ rss_a),
-                     "weight_B": float(w @ rss_b), "change": float(w @ (rss_b - rss_a))})
+    for pc in range(result["m"]):
+        for link in links:
+            cols = [idx[f"{link}_{ax}"] for ax in AXES]
+            a = float(np.sqrt(np.sum(result["jrw_A"][pc, cols] ** 2)))
+            b = float(np.sqrt(np.sum(result["jrw_B"][pc, cols] ** 2)))
+            evr = float(result["evr_A"][pc])
+            rows.append({"pc": pc + 1, "link": link, "JRW_A": a, "JRW_B": b,
+                         "jcvpca": b - a, "evr_A": evr, "weighted_jcvpca": (b - a) * evr})
     return pd.DataFrame(rows)
 
 
-def link_variance_shift(A: pd.DataFrame, B: pd.DataFrame) -> pd.DataFrame:
-    """Each link's share of total movement variance in A and B, and the change.
+def link_signed(table: pd.DataFrame, pcs: range | None = None, weighted: bool = True) -> pd.Series:
+    """One signed value per link: the (explained-variance-weighted) sum across PCs.
 
-    A simple, model-free complement to jcvPCA: jcvPCA describes how weights move
-    *within* the baseline's coordination space, while this shows where new
-    variance appears, including directions the baseline did not use.
+    Sign is kept on purpose: a link can gain contribution (+) or lose it (-).
+    ``pcs`` restricts the sum, e.g. ``range(1, p + 1)`` for the functional space.
     """
-    def shares(df: pd.DataFrame) -> pd.Series:
-        var = df.var()
-        per_link = var.groupby([c[:-3] if c.endswith(tuple(f"_{a}" for a in AXES)) else c
-                                for c in df.columns], sort=False).sum()
-        return per_link / per_link.sum()
-
-    a, b = shares(A), shares(B)
-    return pd.DataFrame({"link": a.index, "share_A": a.to_numpy(), "share_B": b[a.index].to_numpy(),
-                         "change": (b[a.index] - a).to_numpy()})
+    t = table if pcs is None else table[table["pc"].isin(list(pcs))]
+    col = "weighted_jcvpca" if weighted else "jcvpca"
+    return t.groupby("link", sort=False)[col].sum()
 
 
-# --- meaningful change -----------------------------------------------------
-
-@dataclass
-class Divergence:
-    divergence: float      # 1 - VAF(baseline -> later)
-    noise_floor: float     # 1 - VAF(baseline repeat 1 -> repeat 2), same day
-    exceeds_floor: bool
-
-    @property
-    def ratio(self) -> float:
-        return self.divergence / self.noise_floor if self.noise_floor > 0 else np.inf
+def functional_null(table: pd.DataFrame, p: int, weighted: bool = True) -> pd.DataFrame:
+    """Split link changes into the functional space (PC1..p) and the null space (PCp+1..m)."""
+    m = int(table["pc"].max())
+    return pd.DataFrame({"functional": link_signed(table, range(1, p + 1), weighted),
+                         "null": link_signed(table, range(p + 1, m + 1), weighted)})
 
 
-def divergence_vs_floor(baseline_r1, baseline_r2, later, threshold: float = 0.90) -> Divergence:
-    """Compare a later session with a person's own same-day repeat variability.
+def region_rollup(signed: pd.Series, regions: dict[str, str]) -> pd.Series:
+    """Mean signed link change per body region."""
+    return signed.groupby(signed.index.map(regions)).mean()
 
-    A change counts as larger than noise only if the later session diverges from
-    the baseline basis more than the baseline's own second repetition does.
-    Day-to-day variability (sleep, mood, stress) is not captured by this floor.
+
+# --- natural variability -----------------------------------------------------
+
+TIERS = {
+    "S0": "within natural variability",
+    "S1": "exceeds the floor, but direction depends on which baseline repetition is the reference",
+    "S2": "exceeds the floor, and direction is stable under both baseline references",
+}
+
+
+def nv_profile(t1_r1: pd.DataFrame, t1_r2: pd.DataFrame, later: pd.DataFrame,
+               variance_threshold: float = 0.80, eps: float = 1e-6) -> pd.DataFrame:
+    """Compare a later session with the same-day repetition floor, link by link.
+
+    * floor        JcvPCA(T1_R1 -> T1_R2): what changes between two repetitions of the
+                   same task on the same day
+    * change       JcvPCA(T1_R1 -> later)
+    * change_rev   JcvPCA(T1_R2 -> later): the same comparison anchored on the other
+                   repetition, used to check that the direction does not depend on
+                   which repetition was chosen as the reference
+
+    Tier S0: |change| <= |floor|. S1: exceeds but direction unstable. S2: exceeds and stable.
     """
-    floor = 1.0 - vaf(baseline_r1, baseline_r2, threshold)
-    div = 1.0 - vaf(baseline_r1, later, threshold)
-    return Divergence(div, floor, div > floor)
+    nv = link_signed(link_table(jcvpca(t1_r1, t1_r2, variance_threshold)))
+    ch = link_signed(link_table(jcvpca(t1_r1, later, variance_threshold)))
+    rev = link_signed(link_table(jcvpca(t1_r2, later, variance_threshold)))
+    out = pd.DataFrame({"floor": nv, "change": ch, "change_rev": rev})
+    exceed = out["change"].abs() > out["floor"].abs()
+    stable = (np.sign(out["change"]) == np.sign(out["change_rev"])) & (out["change"] != 0)
+    out["tier"] = np.where(~exceed, "S0", np.where(stable, "S2", "S1"))
+    out["floor_unstable"] = out["floor"].abs() < eps
+    out["ratio"] = out["change"].abs() / (out["floor"].abs() + eps)
+    return out
+
+
+def split_half_floor(A: pd.DataFrame, n_splits: int = 15, n_blocks: int = 10,
+                     variance_threshold: float = 0.80, seed: int = 0) -> pd.DataFrame:
+    """Natural-variability threshold from repeated random splits of one condition.
+
+    The paper shuffles the repetitions of the reference condition, splits them in two,
+    computes JcvPCA between the halves and repeats this 15 times. With one continuous
+    recording, contiguous blocks play the role of repetitions. Returns per-link mean
+    and standard error of the signed change; a later change outside mean +/- SE can be
+    read as a change in coordination strategy.
+    """
+    rng = np.random.default_rng(seed)
+    blocks = np.array_split(np.arange(len(A)), n_blocks)
+    vals = []
+    for _ in range(n_splits):
+        order = rng.permutation(n_blocks)
+        h1 = np.concatenate([blocks[i] for i in sorted(order[: n_blocks // 2])])
+        h2 = np.concatenate([blocks[i] for i in sorted(order[n_blocks // 2:])])
+        vals.append(link_signed(link_table(jcvpca(A.iloc[h1], A.iloc[h2], variance_threshold))))
+    v = pd.concat(vals, axis=1)
+    return pd.DataFrame({"mean": v.mean(axis=1), "se": v.std(axis=1, ddof=1) / np.sqrt(n_splits)})
+
+
+# --- diagnostic --------------------------------------------------------------
+
+def subspace_coverage(A: pd.DataFrame, B: pd.DataFrame, variance_threshold: float = 0.80) -> dict:
+    """How much of B lives in A's retained PCA subspace.
+
+    JcvPCA describes re-weighting *inside* A's subspace. If B uses directions A did not
+    (low coverage), those changes are invisible to JcvPCA, so every result should be read
+    together with its coverage band (adequate >= 0.75, limited >= 0.50, else severe).
+    """
+    a, b = _check(A), _check(B)
+    m = select_m(A, variance_threshold)
+    frame = PCA(n_components=m).fit(a - a.mean(axis=0)).components_
+    bc = b - b.mean(axis=0)
+    cov_abs = 1.0 - float(np.sum((bc - bc @ frame.T @ frame) ** 2)) / float(np.sum(bc ** 2))
+    b_top = float(np.cumsum(PCA(n_components=m).fit(bc).explained_variance_ratio_)[m - 1])
+    rel = cov_abs / b_top
+    band = "adequate" if rel >= 0.75 else "limited" if rel >= 0.50 else "severe"
+    return {"m": m, "coverage_abs": cov_abs, "coverage_rel": rel, "band": band}

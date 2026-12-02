@@ -7,63 +7,46 @@ from pathlib import Path
 
 import pandas as pd
 
-from bodyshift import (angular_speed, default_skeleton, divergence_vs_floor, forward_kinematics,
-                       link_rotvecs, link_variance_shift,
-                       participation_ratio)
-from bodyshift.synthetic import make_person, reorganize, simulate
-from bodyshift.viz import animate_skeletons, plot_divergence, plot_link_changes
+from bodyshift import (default_skeleton, forward_kinematics, link_rotvecs, nv_profile, select_m,
+                       subspace_coverage)
+from bodyshift.synthetic import make_person, reweight, simulate
+from bodyshift.viz import animate_skeletons, plot_nv_profiles
 
-FS = 120.0
+FS, SECONDS = 60.0, 90
 OUT = Path(__file__).resolve().parents[1] / "docs" / "img"
 OUT.mkdir(parents=True, exist_ok=True)
 sk = default_skeleton()
 
-
-def features(person, seed):
-    q = simulate(person, seconds=30, fs=FS, seed=seed)
-    rv = link_rotvecs(q, sk, FS).dropna()
-    return q, rv, angular_speed(rv, FS)
-
-
-# Three people. Each reorganizes differently over the course:
-#   A recruits the legs, B recruits the trunk and head, C barely changes.
-plans = {
-    "Person A": ("left_leg", "right_leg"),
-    "Person B": ("trunk", "head"),
-    "Person C": (),
+# Three simulated people. T1 has two same-day repetitions (R1, R2); T3 is later.
+people = {
+    "Person A: starts using the legs": ({"left_leg": 2.5, "right_leg": 2.5,
+                                         "left_arm": 0.5, "right_arm": 0.5}, 10),
+    "Person B: shifts from right to left": ({"left_arm": 1.8, "left_leg": 1.8,
+                                             "right_arm": 0.5, "right_leg": 0.5}, 11),
+    "Person C: no change": ({}, 12),
 }
 
-rows, link_tables, gif_positions = [], {}, []
-for k, (name, regions) in enumerate(plans.items()):
-    base = make_person(name, seed=10 + k)
-    mid = reorganize(base, regions, strength=0.25, seed=100 + k) if regions else base
-    late = reorganize(base, regions, strength=0.5, seed=100 + k) if regions else base
+profiles, summary, gif = {}, [], []
+for title, (gains, seed) in people.items():
+    base = make_person(title, seed)
+    later = reweight(base, gains) if gains else base
+    q_r1 = simulate(base, SECONDS, FS, seed=1)
+    q_t3 = simulate(later, SECONDS, FS, seed=3)
+    r1 = link_rotvecs(q_r1, sk, FS).dropna()
+    r2 = link_rotvecs(simulate(base, SECONDS, FS, seed=2), sk, FS).dropna()
+    t3 = link_rotvecs(q_t3, sk, FS).dropna()
 
-    q_r1, rv_r1, sp_r1 = features(base, seed=1)       # T1, repetition 1
-    _, rv_r2, sp_r2 = features(base, seed=2)          # T1, repetition 2 (same day)
-    _, rv_t2, sp_t2 = features(mid, seed=3)           # after 4 classes
-    q_t3, rv_t3, sp_t3 = features(late, seed=4)       # after 10 classes
+    prof = nv_profile(r1, r2, t3, variance_threshold=0.80)
+    cov = subspace_coverage(r1, t3, variance_threshold=0.80)
+    profiles[title] = (prof, cov["band"])
+    summary.append({"person": title, "m": select_m(r1, 0.80),
+                    **prof["tier"].value_counts().reindex(["S0", "S1", "S2"], fill_value=0).to_dict(),
+                    "coverage_rel": round(cov["coverage_rel"], 2), "coverage": cov["band"]})
+    if title.startswith(("Person A", "Person B")):
+        gif += [forward_kinematics(q_r1, sk), forward_kinematics(q_t3, sk)]
 
-    for visit, sp in (("T2", sp_t2), ("T3", sp_t3)):
-        d = divergence_vs_floor(sp_r1, sp_r2, sp, threshold=0.90)
-        rows.append({"person": name, "visit": visit, "divergence": d.divergence,
-                     "noise_floor": d.noise_floor, "exceeds_floor": d.exceeds_floor,
-                     "PR_T1": participation_ratio(sp_r1), "PR_visit": participation_ratio(sp)})
-
-    link_tables[name] = link_variance_shift(rv_r1, rv_t3)
-    if name in ("Person A", "Person B"):
-        gif_positions += [forward_kinematics(q_r1, sk), forward_kinematics(q_t3, sk)]
-
-table = pd.DataFrame(rows)
-baseline = pd.DataFrame({"person": table["person"].unique(), "visit": "T1", "divergence": 0.0})
-baseline["noise_floor"] = table.groupby("person", sort=False)["noise_floor"].first().to_numpy()
-plot_divergence(pd.concat([baseline, table[baseline.columns]]), OUT / "divergence.png")
-plot_link_changes(link_tables["Person A"], OUT / "links_person_a.png",
-                  "Person A, T1 to T3: legs take a larger share")
-plot_link_changes(link_tables["Person B"], OUT / "links_person_b.png",
-                  "Person B, T1 to T3: trunk and head take a larger share")
-animate_skeletons(gif_positions, sk, OUT / "skeletons.gif",
-                  titles=["A · T1", "A · T3", "B · T1", "B · T3"], fs=FS)
-
-print(table.round(3).to_string(index=False))
+plot_nv_profiles(profiles, sk.link_names, OUT / "nv_profiles.png")
+animate_skeletons(gif, sk, OUT / "skeletons.gif", titles=["A · T1", "A · T3", "B · T1", "B · T3"], fs=FS,
+                  step=2)
+print(pd.DataFrame(summary).to_string(index=False))
 print(f"\nFigures written to {OUT}")
