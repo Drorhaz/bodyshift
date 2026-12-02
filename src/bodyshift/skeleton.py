@@ -1,7 +1,7 @@
 """Skeleton definition: bones, their parents, rest offsets, and body regions.
 
 The default skeleton is a 19-bone humanoid (hips as root), giving 18 parent-child
-links. It matches the level of detail of a standard OptiTrack full-body skeleton
+links. It matches the level of detail of a typical full-body motion-capture skeleton
 after merging toes and fingers into their parent segment.
 """
 

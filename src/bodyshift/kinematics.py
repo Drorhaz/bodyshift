@@ -1,6 +1,7 @@
 """From global bone orientations to link features.
 
-Pipeline (the same steps used on OptiTrack/Motive data in the thesis):
+Pipeline (works with any skeleton that provides global bone quaternions,
+from optical or inertial motion capture):
 
 1. relative link quaternion   q_rel = inv(q_parent) * q_child
 2. sign-continuity correction along time (q and -q are the same rotation)

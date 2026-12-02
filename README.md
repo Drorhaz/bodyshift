@@ -12,9 +12,10 @@ take a larger or smaller part in that person's own coordination patterns at a la
 session, and is the change larger than what already differs between two repetitions on
 the same day?**
 
-It packages the analysis core of my M.Sc. thesis (Sagol School of Neuroscience, Tel Aviv
-University; supervisors Prof. Jason Friedman and Prof. Yossi Yovel), where it is being
-piloted on Gaga movement sessions recorded with OptiTrack.
+It started as a course project on pilot recordings of Gaga improvisation captured with a
+[Nansense](https://www.nansense.com/) inertial motion-capture suit. It is related to my
+M.Sc. research on movement, but separate from it: the thesis uses different data, a
+different tracking system and different questions, and its code will be released on its own.
 
 > All data in this repository is **synthetic**. Participant recordings are never published.
 
@@ -105,12 +106,6 @@ print(subspace_coverage(t1_r1, t3))
   Without a control group, cross-day changes carry that caveat.
 - Results are per person. With small samples there is no population inference.
 - Changes outside the baseline subspace are invisible to JcvPCA (see coverage).
-
-## Poster
-
-Hazan, D., Friedman, J., & Yovel, Y. (2026). *Quantifying changes in coordination
-strategies during Gaga practice in a blind psilocybin study.* 19th Karniel Computational
-Motor Control Workshop, Tel Aviv University.
 
 ## Author
 
