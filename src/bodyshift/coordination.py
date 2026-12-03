@@ -110,15 +110,15 @@ def region_rollup(signed: pd.Series, regions: dict[str, str]) -> pd.Series:
 
 # --- natural variability (paper, section 2.4) ---------------------------------
 
-def natural_variability(A: pd.DataFrame, n_splits: int = 15, n_blocks: int = 10,
-                        variance_threshold: float = 0.80, seed: int = 0) -> pd.DataFrame:
-    """Natural variability of JcvPCA within the reference condition.
+def null_draws(A: pd.DataFrame, n_splits: int = 15, n_blocks: int = 10,
+               variance_threshold: float = 0.80, seed: int = 0) -> pd.DataFrame:
+    """Signed JcvPCA change between random halves of the reference condition.
 
     Following the paper, the reference dataset is shuffled and split in two, JcvPCA is
     computed between the halves, and this is repeated (15 times in the paper). The
     paper splits repetitions of the task; with one continuous recording, contiguous
-    blocks play the role of repetitions. Returns, per link, the mean, standard error
-    and standard deviation of the signed change across splits.
+    blocks play the role of repetitions, which keeps the temporal autocorrelation of
+    movement inside each half. Returns one column per split, one row per link.
     """
     rng = np.random.default_rng(seed)
     blocks = np.array_split(np.arange(len(A)), n_blocks)
@@ -128,7 +128,13 @@ def natural_variability(A: pd.DataFrame, n_splits: int = 15, n_blocks: int = 10,
         h1 = np.concatenate([blocks[i] for i in sorted(order[: n_blocks // 2])])
         h2 = np.concatenate([blocks[i] for i in sorted(order[n_blocks // 2:])])
         vals.append(link_signed(link_table(jcvpca(A.iloc[h1], A.iloc[h2], variance_threshold))))
-    v = pd.concat(vals, axis=1)
+    return pd.concat(vals, axis=1, ignore_index=True)
+
+
+def natural_variability(A: pd.DataFrame, n_splits: int = 15, n_blocks: int = 10,
+                        variance_threshold: float = 0.80, seed: int = 0) -> pd.DataFrame:
+    """Per link: mean, standard error and standard deviation of the split-half changes."""
+    v = null_draws(A, n_splits, n_blocks, variance_threshold, seed)
     sd = v.std(axis=1, ddof=1)
     return pd.DataFrame({"mean": v.mean(axis=1), "se": sd / np.sqrt(n_splits), "sd": sd})
 

@@ -1,6 +1,6 @@
 # bodyshift
 
-**Per-person change in joint coordination strategy from full-body motion capture, measured with JcvPCA and read against the reference session's own natural variability.**
+**Per-person change in joint coordination strategy from full-body motion capture, measured with JcvPCA, tested against each person's own natural variability, and modelled across people as heterogeneity rather than noise.**
 
 <p align="center">
   <img src="docs/img/skeletons.gif" width="100%" alt="Two simulated people at baseline (T1, blue) and at a later session (T3, orange)">
@@ -63,11 +63,84 @@ more, blue: used less).
 - **Person B** shifts from the right side to the left; the right shoulder and the head
   lose contribution beyond the band.
 
-**What I learned:** in these simulations the paper's mean ± SE rule flags 15 to 17 of 18
-links for every person, including the one who does not change. The standard error shrinks
-as splits are added, and halves of a single session miss the variability between
-sessions. A threshold built from the spread of the splits (± 2 SD) separates the cases far
-better, and an estimate of day-to-day variability would be better still.
+## Remarks on the pilot result, and a better model
+
+On the pilot recordings, the analysis above was exploratory, and the result was
+**heterogeneous**: participants changed in different links, sometimes in opposite
+directions. That raises two questions the exploratory reading cannot answer.
+
+**1. Is a single person's change real?** The paper's rule compares the later session
+with mean ± SE of the split-half changes. The SE measures how well the *mean* of the
+splits is known, and it shrinks as more splits are drawn. A later session is one new
+observation, so the right question is whether it falls outside the *spread* of the
+reference condition, a prediction interval rather than a confidence interval:
+
+```
+z = (change − mean) / (SD · √(1 + 1/n)),   t-distributed with n − 1 df
+```
+
+`person_test()` computes this for every link from 200 block-wise splits, corrects the
+18 links with Benjamini–Hochberg FDR, and adds one **omnibus test** per person (Σz² across
+links against the same statistic in every split), so the correlation between links is
+kept rather than assumed away.
+
+**2. What can be said about a group whose members change differently?** Averaging
+people who change in opposite directions gives zero even when every one of them
+changed. `heterogeneity()` treats each person as a study, with their own natural
+variability as the measurement error, and fits a **random-effects meta-analysis** per
+link (DerSimonian & Laird, 1986). It returns the pooled change and also the
+between-person spread τ and **I²**, the share of the observed spread that is real
+disagreement between people rather than noise (Higgins & Thompson, 2002).
+Heterogeneity becomes something to estimate rather than noise to average away.
+
+### Calibration
+
+To check the decision rules, 48 simulated people were analysed: 16 who do not change,
+16 who each re-weight two random body regions up and two down, and 16 who all make
+the same change (arms to legs).
+
+<p align="center">
+  <img src="docs/img/calibration.png" width="100%" alt="Share of links flagged as changed under each decision rule, for unchanged, heterogeneous and shared-change cohorts">
+</p>
+
+- The paper's ± SE rule flags **68% of links in people who did not change**. It cannot
+  tell real change from noise.
+- The prediction interval keeps false positives under the nominal 5% (0.7%; 0.3% after
+  FDR). The omnibus test flagged none of the 16 unchanged people.
+- It is conservative: the null compares two *halves* of the reference, which are noisier
+  than the full reference against a later session. Its power to detect change is
+  therefore modest (38 to 44% of changed people with these short 90 s later sessions).
+  That cost is the right trade-off when n is small and claims are made about individuals.
+
+### Heterogeneity
+
+<p align="center">
+  <img src="docs/img/heterogeneity.png" width="100%" alt="Per-person z maps and random-effects pooled change with I² for a heterogeneous and a shared-change cohort">
+</p>
+
+- **Heterogeneous cohort.** 9 of 16 people have significant link changes, but the group
+  model finds **no** link with a pooled change (0/18 after FDR), and median I² is
+  0.86. A group-average analysis would report "no effect" in a cohort where most
+  people changed.
+- **Shared change.** Even when every simulated person makes the *same* physical change,
+  I² stays high (median 0.67), and only the trend appears (legs up, arms down). JcvPCA
+  is computed in each person's own PCA frame, so the same re-weighting leaves a
+  different link signature depending on how that person moved at baseline.
+
+**Takeaway.** With JcvPCA the person is the unit of analysis. The model that fits the
+data is (i) calibrated per-person inference, followed by (ii) an explicit model of
+between-person heterogeneity, not a group-mean test on raw JcvPCA values.
+
+### Next steps
+
+- **Day-to-day variability.** Two or more baseline sessions per person would let the
+  null include between-session variance, which split halves of one session cannot see.
+- **Partial pooling.** A hierarchical Bayesian model (person-level change drawn from a
+  population distribution) shrinks noisy individual estimates toward the group only as
+  much as the data support.
+- **Change phenotypes.** With a larger cohort, clustering the per-person z-profiles can
+  test whether people fall into a few distinct ways of reorganising rather than a
+  continuum.
 
 ## Quick start
 
@@ -76,11 +149,12 @@ git clone https://github.com/Drorhaz/bodyshift.git
 cd bodyshift
 pip install -e ".[dev]"
 python examples/quickstart.py   # regenerates the figures above
-pytest                          # 10 tests, including the paper's two-joint example
+python examples/inference_demo.py   # calibration and heterogeneity figures (~1.5 min)
+pytest                          # 13 tests, including the paper's two-joint example
 ```
 
 ```python
-from bodyshift import compare, default_skeleton, link_rotvecs
+from bodyshift import compare, default_skeleton, link_rotvecs, person_test
 from bodyshift.synthetic import make_person, reweight, simulate
 
 sk, fs = default_skeleton(), 60.0
@@ -90,14 +164,17 @@ later = reweight(person, {"left_arm": 1.8, "left_leg": 1.8, "right_arm": 0.5, "r
 t1 = link_rotvecs(simulate(person, 180, fs, seed=1), sk, fs).dropna()   # reference session
 t3 = link_rotvecs(simulate(later, 90, fs, seed=3), sk, fs).dropna()     # later session
 
-result = compare(t1, t3, variance_threshold=0.80, n_splits=15)
-print(result[result.beyond_2sd])
+result = compare(t1, t3, variance_threshold=0.80, n_splits=15)   # paper's reading
+table, summary = person_test(t1, t3)                               # calibrated test
+print(summary["omnibus_p"], table[table.significant])
 ```
 
 ## Limitations
 
 - Splitting one session estimates within-session variability only; day-to-day variability
   (sleep, mood, stress) needs repeated baseline sessions or a control group.
+- All numbers above come from simulation, where the truth is known. They show how the
+  rules behave, not what happens in any real cohort.
 - Results are per person; there is no population inference.
 - JcvPCA describes re-weighting inside the reference session's PCA subspace. Movement in
   directions the reference never used is not captured.

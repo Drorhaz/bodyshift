@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bodyshift"
-version = "0.3.0"
+version = "0.4.0"
 description = "Per-person change in joint coordination strategy from motion capture, measured with JcvPCA (Dubois et al., 2025) against the reference condition's natural variability."
 readme = "README.md"
 requires-python = ">=3.10"

@@ -93,3 +93,27 @@ def test_gap_detection():
     track[10:12] = np.nan
     assert list(find_gaps(track, fs=100)["n_frames"]) == [2]
     assert gap_report({"m": track}, fs=100)["status"].iloc[0] == "usable"
+
+
+def test_bh_fdr_matches_hand_computation():
+    from bodyshift import bh_fdr
+    assert np.allclose(bh_fdr(np.array([0.01, 0.04, 0.03, 0.2])), [0.04, 0.16 / 3, 0.16 / 3, 0.2])
+
+
+def test_person_test_unchanged_person_is_not_flagged():
+    from bodyshift import person_test
+    base = make_person("p", 12)
+    table, summary = person_test(rotvecs(base, 1, 180), rotvecs(base, 3), n_splits=100)
+    assert summary["omnibus_p"] > 0.05 and not table["significant"].any()
+
+
+def test_heterogeneity_detects_opposite_changes():
+    # Two groups of fake people with opposite true changes and small noise:
+    # the pooled change is ~0 and I2 is close to 1.
+    from bodyshift import heterogeneity
+    idx = pd.Index(["a", "b"], name="link")
+    tables = {f"p{i}": pd.DataFrame({"change": [s * 1.0, 0.0], "null_mean": [0.0, 0.0],
+                                     "null_sd": [0.1, 0.1]}, index=idx)
+              for i, s in enumerate([1, -1] * 4)}
+    m = heterogeneity(tables)
+    assert abs(m.at["a", "pooled"]) < 1e-9 and m.at["a", "I2"] > 0.95 and m.at["b", "I2"] == 0
